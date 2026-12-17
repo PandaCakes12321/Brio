@@ -210,22 +210,36 @@ public class GlamourerService : BrioIPC
         return true;
     }
 
-    // Fork: unlock a sync-locked actor and revert it to game state, then wait until it has redrawn.
-    // Done before Brio writes new appearance data, so Glamourer stops re-applying the locked outfit.
-    public async Task<bool> UnlockAndRevertForEditAsync(IGameObject? character)
+    // Fork: make a sync-locked actor editable without losing its synced look.
+    // Sync services apply their state as fixed (forced) and locked, so Glamourer re-applies it over any change
+    // Brio makes. Reverting would strip the synced look, so instead: read the current state with the sync key,
+    // re-apply that same state with ApplyFlag.Once (manual, not forced, so later game-side changes win), then
+    // unlock. The actor looks the same and Brio's edits stick.
+    public async Task<bool> UnlockForEditAsync(IGameObject? character)
     {
         if(IsAvailable == false || character is null || CheckForLock(character) == false)
             return false;
 
-        if(UnlockAndRevertCharacter(character) == false)
-            return false;
-
-        await _framework.RunOnTick(async () =>
+        foreach(var key in SyncLockKeys)
         {
-            await _redrawService.WaitForDrawing(character!);
-        }, delayTicks: 5);
+            var (ec, state) = _glamourerGetAllCustomization.Invoke(character.ObjectIndex, key);
+            if(ec != GlamourerApiEc.Success || string.IsNullOrEmpty(state))
+                continue;
 
-        return true;
+            var applied = _glamourerApplyState.Invoke(state, character.ObjectIndex, key, ApplyFlag.Once | ApplyFlag.Equipment | ApplyFlag.Customization);
+            var unlocked = _glamourerUnlock.Invoke(character.ObjectIndex, key);
+            Brio.Log.Info($"Glamourer sync-lock released for edit: key {key:X8}, reapply {applied}, unlock {unlocked}");
+
+            await _framework.RunOnTick(async () =>
+            {
+                await _redrawService.WaitForDrawing(character!);
+            }, delayTicks: 3);
+
+            return unlocked is GlamourerApiEc.Success or GlamourerApiEc.NothingDone;
+        }
+
+        Brio.Log.Info("Glamourer state is locked with an unknown key, cannot edit");
+        return false;
     }
 
     public Task RevertCharacter(IGameObject? character)

@@ -729,7 +729,10 @@ public class ActionTimelineEditor(CutsceneManager cutsceneManager, GPoseService 
 
         ImGui.TextDisabled(service.Status);
         if(!string.IsNullOrEmpty(_modAnimationMessage))
-            ImGui.TextWrapped(_modAnimationMessage);
+        {
+            using(ImRaii.PushColor(ImGuiCol.Text, new Vector4(1f, 0.85f, 0.4f, 1f)))
+                ImGui.TextWrapped(_modAnimationMessage);
+        }
 
         var entries = service.Entries;
         if(!string.IsNullOrWhiteSpace(_modAnimationSearch))
@@ -766,20 +769,18 @@ public class ActionTimelineEditor(CutsceneManager cutsceneManager, GPoseService 
     {
         var capability = _capability;
 
-        if(!service.PrepareForActor(capability.GameObject, entry, out var message))
-        {
-            _modAnimationMessage = message;
+        var prepared = service.PrepareForActor(capability.GameObject, entry, out var message);
+        _modAnimationMessage = prepared ? $"{message} Playing timeline {entry.TimelineIds[0]} ({entry.Key})." : message;
+
+        if(!prepared)
             return;
-        }
 
-        _modAnimationMessage = string.Empty;
-
-        // Give Penumbra a few frames to pick up the injected files before the animation loads.
+        // Give Penumbra time to rebuild the collection's cache before the animation loads.
         _ = Brio.Framework.RunOnTick(() =>
         {
             capability.SlotedBaseAnimation = entry.TimelineIds[0];
             ApplyBaseOverride(capability, true);
-        }, delayTicks: 3);
+        }, delayTicks: 10);
     }
 
     //

@@ -307,9 +307,14 @@ public partial class ModAnimationService : IDisposable
             return false;
         }
 
+        var collectionName = _penumbraService.GetCollectionForObject(target);
+
         // Same collection as the local player: the mod already applies.
         if(targetCollection == _penumbraService.GetLocalPlayerCollectionGuid())
+        {
+            message = $"Actor uses your collection ({collectionName}), playing directly.";
             return true;
+        }
 
         if(!_modGamePaths.TryGetValue(entry.ModDirectory, out var gamePaths))
         {
@@ -333,7 +338,12 @@ public partial class ModAnimationService : IDisposable
         }
 
         _touchedCollections.Add(targetCollection.Value);
-        Brio.Log.Info("Injected {count} animation files from {mod} into collection {coll}", redirects.Count, entry.ModName, targetCollection.Value);
+        var animationCount = redirects.Keys.Count(k => k.EndsWith(".pap", StringComparison.OrdinalIgnoreCase));
+        Brio.Log.Info("Injected {count} files ({paps} pap) from {mod} into collection {name} {coll} for {key}", redirects.Count, animationCount, entry.ModName, collectionName, targetCollection.Value, entry.Key);
+        foreach(var (gamePath, file) in redirects.Where(r => r.Key.Contains(entry.Key, StringComparison.OrdinalIgnoreCase)))
+            Brio.Log.Info("  {gamePath} -> {file}", gamePath, file);
+
+        message = $"Injected {redirects.Count} files ({animationCount} animations) into '{collectionName}'.";
         return true;
     }
 
