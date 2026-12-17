@@ -290,8 +290,61 @@ public class TransientResourceService : IDisposable
         _semiTransientResources = null;
     }
 
+    // Fork: modded transient files (animations, sounds, VFX...) seen per actor name, so a full
+    // MCDF snapshot of someone else includes what they have played, not the local player's data.
+    // Keyed by name so the overworld character and its GPose copy share one record.
+    private const int MaxRecordedPathsPerActor = 4096;
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, string>> _actorTransients = new(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, string> GetRecordedActorTransients(string actorName)
+    {
+        if(_actorTransients.TryGetValue(actorName, out var paths))
+            return new Dictionary<string, string>(paths, StringComparer.OrdinalIgnoreCase);
+
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private unsafe void RecordActorTransient(IntPtr gameObjectAddress, string gamePath, string filePath)
+    {
+        if(gameObjectAddress == IntPtr.Zero)
+            return;
+
+        if(!_handledFileTypes.Any(type => gamePath.EndsWith(type, StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        if(filePath.StartsWith("|", StringComparison.Ordinal))
+        {
+            var parts = filePath.Split("|");
+            if(parts.Length < 3) return;
+            filePath = parts[2];
+        }
+
+        var normalizedFile = filePath.Replace("\\", "/", StringComparison.Ordinal);
+        var normalizedGame = gamePath.ToLowerInvariant().Replace("\\", "/", StringComparison.Ordinal);
+        if(string.Equals(normalizedFile, normalizedGame, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var gameObject = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)gameObjectAddress;
+        var name = gameObject->NameString;
+        if(string.IsNullOrEmpty(name))
+            return;
+
+        var paths = _actorTransients.GetOrAdd(name, _ => new(StringComparer.OrdinalIgnoreCase));
+        if(paths.Count < MaxRecordedPathsPerActor || paths.ContainsKey(normalizedGame))
+            paths[normalizedGame] = normalizedFile;
+    }
+
     private void Manager_PenumbraResourceLoadEvent(IntPtr GameObject, string GamePath, string FilePath)
     {
+        try
+        {
+            RecordActorTransient(GameObject, GamePath, FilePath);
+        }
+        catch(Exception ex)
+        {
+            Brio.Log.Verbose(ex, "Failed to record actor transient {path}", GamePath);
+        }
+
         (IntPtr GameObject, string GamePath, string FilePath) msg = (GameObject, GamePath, FilePath);
 
         var gamePath = msg.GamePath.ToLowerInvariant();

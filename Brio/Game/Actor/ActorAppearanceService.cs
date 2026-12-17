@@ -99,6 +99,15 @@ public class ActorAppearanceService : IDisposable
 
     public async Task<RedrawResult> SetCharacterAppearance(ICharacter character, ActorAppearance appearance, AppearanceImportOptions options, bool forceRedraw = false)
     {
+        // Fork: a sync service (Mare, Loporrit, Sempiterne...) locks the actor's Glamourer state, and Glamourer
+        // re-applies that locked outfit on every redraw. Unlock and revert first, then write the requested
+        // appearance (which still holds the rest of their synced look) and force a redraw.
+        if(options.HasFlag(AppearanceImportOptions.Equipment) || options.HasFlag(AppearanceImportOptions.Customize) || options.HasFlag(AppearanceImportOptions.Weapon))
+        {
+            if(await _glamourerService.UnlockAndRevertForEditAsync(character))
+                forceRedraw = true;
+        }
+
         var existingAppearance = GetActorAppearance(character);
 
         AppearanceSanitizer.SanitizeAppearance(ref appearance, existingAppearance);

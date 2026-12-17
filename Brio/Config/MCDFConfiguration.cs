@@ -9,6 +9,10 @@ namespace Brio.Config;
 public class MCDFConfiguration
 {
     public string LastSavedCharaDataLocation { get; set; } = string.Empty;
+
+    // Fork: save every mod file active on the actor (animations, sounds and VFX included),
+    // and allow saving actors whose Glamourer state is locked by a sync service.
+    public bool FullSnapshot { get; set; } = true;
     // public string CacheFolder { get; set; } = string.Empty;
 
     public TransientConfig TransientConfig { get; set; } = new();

@@ -90,6 +90,12 @@ public class PenumbraService : BrioIPC
     private readonly GetPlayerMetaManipulations _penumbraGetMetaManipulations;
     //private readonly ConvertTextureFile _penumbraConvertTextureFile;
 
+    // Fork additions
+    private readonly Penumbra.Api.IpcSubscribers.GetMetaManipulations _penumbraGetObjectMetaManipulations;
+    private readonly ResolvePlayerPath _penumbraResolvePlayerPath;
+    private readonly GetAllModSettings _penumbraGetAllModSettings;
+    private readonly GetModList _penumbraGetModList;
+
     public PenumbraService(IDalamudPluginInterface pluginInterface, IFramework framework, ConfigurationService configurationService)
     {
         _pluginInterface = pluginInterface;
@@ -120,6 +126,11 @@ public class PenumbraService : BrioIPC
         _penumbraResourcePaths = new GetGameObjectResourcePaths(_pluginInterface);
         _penumbraGetMetaManipulations = new GetPlayerMetaManipulations(_pluginInterface);
         //_penumbraConvertTextureFile = new ConvertTextureFile(_pluginInterface);
+
+        _penumbraGetObjectMetaManipulations = new Penumbra.Api.IpcSubscribers.GetMetaManipulations(_pluginInterface);
+        _penumbraResolvePlayerPath = new ResolvePlayerPath(_pluginInterface);
+        _penumbraGetAllModSettings = new GetAllModSettings(_pluginInterface);
+        _penumbraGetModList = new GetModList(_pluginInterface);
 
         _configurationService.OnConfigurationChanged += OnConfigurationChanged;
 
@@ -171,6 +182,16 @@ public class PenumbraService : BrioIPC
 
         var (_, _, collection) = _penumbraGetCollectionForObject.Invoke(gameObject.ObjectIndex);
         return collection.Id;
+    }
+
+    // Fork: the collection the local player (object index 0) resolves through.
+    public Guid? GetLocalPlayerCollectionGuid()
+    {
+        if(IsAvailable == false)
+            return null;
+
+        var (valid, _, collection) = _penumbraGetCollectionForObject.Invoke(0);
+        return valid ? collection.Id : null;
     }
 
     public Guid? SetCollectionForObject(IGameObject gameObject, Guid collectionName)
@@ -229,6 +250,66 @@ public class PenumbraService : BrioIPC
         Brio.Log.Debug("Calling On IPC: Penumbra.GetMetaManipulations");
 
         return _penumbraGetMetaManipulations.Invoke();
+    }
+
+    // Fork: meta manipulations of a specific object (not the local player).
+    public string GetMetaManipulations(IGameObject gameObject)
+    {
+        if(IsAvailable == false) return string.Empty;
+
+        Brio.Log.Debug("Calling On IPC: Penumbra.GetMetaManipulations({idx})", gameObject.ObjectIndex);
+
+        return _penumbraGetObjectMetaManipulations.Invoke(gameObject.ObjectIndex);
+    }
+
+    // Fork: resolve a game path through the local player's collection.
+    public string ResolvePlayerPath(string gamePath)
+    {
+        if(IsAvailable == false) return gamePath;
+
+        return _penumbraResolvePlayerPath.Invoke(gamePath);
+    }
+
+    // Fork: enabled mods (directory name -> display name) in the given collection, temporary settings included.
+    public Dictionary<string, string> GetEnabledMods(Guid collectionId)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if(IsAvailable == false) return result;
+
+        var (ec, settings) = _penumbraGetAllModSettings.Invoke(collectionId, false, false, 0);
+        if(ec != PenumbraApiEc.Success || settings == null) return result;
+
+        var names = _penumbraGetModList.Invoke();
+        foreach(var (modDirectory, setting) in settings)
+        {
+            if(setting.Item1 == false) continue;
+            result[modDirectory] = names.TryGetValue(modDirectory, out var name) ? name : modDirectory;
+        }
+
+        return result;
+    }
+
+    public string GetModRootDirectory()
+    {
+        if(IsAvailable == false) return string.Empty;
+
+        return _penumbraResolveModDir.Invoke();
+    }
+
+    // Fork: add or remove a temporary file-redirect mod on a collection (used to inject animation files).
+    public PenumbraApiEc AddTemporaryFileMod(string tag, Guid collectionId, Dictionary<string, string> paths, int priority)
+    {
+        if(IsAvailable == false) return PenumbraApiEc.SystemDisposed;
+
+        _penumbraRemoveTemporaryMod.Invoke(tag, collectionId, priority);
+        return _penumbraAddTemporaryMod.Invoke(tag, collectionId, paths, string.Empty, priority);
+    }
+
+    public PenumbraApiEc RemoveTemporaryFileMod(string tag, Guid collectionId, int priority)
+    {
+        if(IsAvailable == false) return PenumbraApiEc.SystemDisposed;
+
+        return _penumbraRemoveTemporaryMod.Invoke(tag, collectionId, priority);
     }
 
     public async Task RemoveTemporaryCollectionAsync(Guid applicationId, Guid collId)

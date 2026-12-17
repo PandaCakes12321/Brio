@@ -440,7 +440,8 @@ public class MCDFService : IDisposable
 
         newCdata.SetFragment(API.Data.Enum.ObjectKind.Player, fragment);
 
-        if(newCdata.FileReplacements.TryGetValue(API.Data.Enum.ObjectKind.Player, out var playerData) && playerData != null)
+        if(_configurationService.Configuration.MCDF.FullSnapshot is false
+            && newCdata.FileReplacements.TryGetValue(API.Data.Enum.ObjectKind.Player, out var playerData) && playerData != null)
         {
             foreach(var data in playerData.Select(g => g.GamePaths))
             {
@@ -539,7 +540,7 @@ public class MCDFService : IDisposable
         }
 
         // Make sure Brio can't MCDF if the actor had a "Mare" actor loaded on it by cheaking for lock from glamourer
-        if(_glamourerService.CheckForLock(playerRelatedObject))
+        if(_configurationService.Configuration.MCDF.FullSnapshot is false && _glamourerService.CheckForLock(playerRelatedObject))
         {
             Brio.Log.Information("Unable to apply MCDF, Actor is Locked by Glamourer");
             Brio.NotifyError("Unable to apply MCDF! Actor is Locked! Are you using a sync service?!");
@@ -582,22 +583,42 @@ public class MCDFService : IDisposable
 
         Brio.Log.Verbose("Handling transient update for {obj}", playerRelatedObject);
 
-        // remove all potentially gathered paths from the transient resource manager that are resolved through static resolving
-        _transientResourceService.ClearTransientPaths(API.Data.Enum.ObjectKind.Player, fragment.FileReplacements.SelectMany(c => c.GamePaths).ToList());
+        var (isSelf, actorName) = await _framework.RunOnFrameworkThread(() => (_targetService.IsSelf(playerRelatedObject), playerRelatedObject.Name.TextValue)).ConfigureAwait(false);
 
-        // get all remaining paths and resolve them
-        var transientPaths = ManageSemiTransientData(API.Data.Enum.ObjectKind.Player);
-        var resolvedTransientPaths = await GetFileReplacementsFromPaths(transientPaths, new HashSet<string>(StringComparer.Ordinal)).ConfigureAwait(false);
-
-        Brio.Log.Verbose("== Transient Replacements ==");
-        foreach(var replacement in resolvedTransientPaths.Select(c => new FileReplacement([.. c.Value], c.Key)).OrderBy(f => f.ResolvedPath, StringComparer.Ordinal))
+        if(isSelf)
         {
-            Brio.Log.Verbose("=> {repl}", replacement);
-            fragment.FileReplacements.Add(replacement);
-        }
+            // remove all potentially gathered paths from the transient resource manager that are resolved through static resolving
+            _transientResourceService.ClearTransientPaths(API.Data.Enum.ObjectKind.Player, fragment.FileReplacements.SelectMany(c => c.GamePaths).ToList());
 
-        // clean up all semi transient resources that don't have any file replacement (aka null resolve)
-        _transientResourceService.CleanUpSemiTransientResources(API.Data.Enum.ObjectKind.Player, [.. fragment.FileReplacements]);
+            // get all remaining paths and resolve them
+            var transientPaths = ManageSemiTransientData(API.Data.Enum.ObjectKind.Player);
+            var resolvedTransientPaths = await GetFileReplacementsFromPaths(transientPaths, new HashSet<string>(StringComparer.Ordinal)).ConfigureAwait(false);
+
+            Brio.Log.Verbose("== Transient Replacements ==");
+            foreach(var replacement in resolvedTransientPaths.Select(c => new FileReplacement([.. c.Value], c.Key)).OrderBy(f => f.ResolvedPath, StringComparer.Ordinal))
+            {
+                Brio.Log.Verbose("=> {repl}", replacement);
+                fragment.FileReplacements.Add(replacement);
+            }
+
+            // clean up all semi transient resources that don't have any file replacement (aka null resolve)
+            _transientResourceService.CleanUpSemiTransientResources(API.Data.Enum.ObjectKind.Player, [.. fragment.FileReplacements]);
+        }
+        else
+        {
+            // Fork: someone else. The local player's transient data (resolved through the local player's
+            // collection) does not belong to them, so use the modded files recorded for this actor instead.
+            var staticGamePaths = fragment.FileReplacements.SelectMany(c => c.GamePaths).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var recorded = _transientResourceService.GetRecordedActorTransients(actorName);
+
+            Brio.Log.Verbose("== Recorded Actor Replacements ({count}) ==", recorded.Count);
+            foreach(var group in recorded.Where(r => !staticGamePaths.Contains(r.Key)).GroupBy(r => r.Value, StringComparer.OrdinalIgnoreCase))
+            {
+                var replacement = new FileReplacement([.. group.Select(g => g.Key)], group.Key);
+                Brio.Log.Verbose("=> {repl}", replacement);
+                fragment.FileReplacements.Add(replacement);
+            }
+        }
 
         ct.ThrowIfCancellationRequested();
 
@@ -620,7 +641,10 @@ public class MCDFService : IDisposable
         if(objectKind == ObjectKind.Pc)
         {
             var playerFragment = (fragment as CharacterDataFragmentPlayer)!;
-            playerFragment.ManipulationString = _penumbraService.GetMetaManipulations();
+            // Fork: use the saved actor's own meta changes, not always the local player's.
+            playerFragment.ManipulationString = isSelf
+                ? _penumbraService.GetMetaManipulations()
+                : await _framework.RunOnFrameworkThread(() => _penumbraService.GetMetaManipulations(playerRelatedObject)).ConfigureAwait(false);
 
             //    playerFragment!.HonorificData = await getHonorificTitle.ConfigureAwait(false);
             //    Brio.Log.Verbose("Honorific is now: {data}", playerFragment!.HonorificData);

@@ -70,6 +70,10 @@ public class GlamourerService : BrioIPC
 
     private readonly uint LockCode = 0x6D617265;
 
+    // Fork: Glamourer lock keys used by sync services. Mare Synchronos uses 'mare',
+    // Loporrit Sync uses 'bnuy' and Mare Sempiterne uses 'sync' (read from their assemblies).
+    public static readonly uint[] SyncLockKeys = [0x6D617265, 0x626E7579, 0x73796E63];
+
     public GlamourerService(IDalamudPluginInterface pluginInterface, GPoseService gPoseService, IObjectTable gameObjects, ICommandManager commandManager, DalamudService dalamudService, ConfigurationService configurationService, IFramework framework, ActorRedrawService redrawService)
     {
         _pluginInterface = pluginInterface;
@@ -167,7 +171,12 @@ public class GlamourerService : BrioIPC
 
         Brio.Log.Debug("Starting glamourer UnlockAndRevertByName...");
 
-        var success = _glamourerUnlockByName.Invoke(name, LockCode);
+        var success = GlamourerApiEc.InvalidKey;
+        foreach(var key in SyncLockKeys)
+        {
+            success = _glamourerUnlockByName.Invoke(name, key);
+            if(success is GlamourerApiEc.Success) break;
+        }
 
         if(success is not GlamourerApiEc.Success)
         {
@@ -185,13 +194,36 @@ public class GlamourerService : BrioIPC
 
         Brio.Log.Debug("Starting glamourer UnlockAndRevert...");
 
-        var success = _glamourerRevertCharacter.Invoke(character!.ObjectIndex, LockCode);
+        var success = GlamourerApiEc.InvalidKey;
+        foreach(var key in SyncLockKeys)
+        {
+            success = _glamourerRevertCharacter.Invoke(character!.ObjectIndex, key);
+            if(success is GlamourerApiEc.Success or GlamourerApiEc.NothingDone) break;
+        }
 
-        if(success is not GlamourerApiEc.Success)
+        if(success is not (GlamourerApiEc.Success or GlamourerApiEc.NothingDone))
         {
             Brio.Log.Info($"Glamourer UnlockAndRevertCharacter was not Successful: {success}");
             return false;
         }
+
+        return true;
+    }
+
+    // Fork: unlock a sync-locked actor and revert it to game state, then wait until it has redrawn.
+    // Done before Brio writes new appearance data, so Glamourer stops re-applying the locked outfit.
+    public async Task<bool> UnlockAndRevertForEditAsync(IGameObject? character)
+    {
+        if(IsAvailable == false || character is null || CheckForLock(character) == false)
+            return false;
+
+        if(UnlockAndRevertCharacter(character) == false)
+            return false;
+
+        await _framework.RunOnTick(async () =>
+        {
+            await _redrawService.WaitForDrawing(character!);
+        }, delayTicks: 5);
 
         return true;
     }
@@ -299,7 +331,19 @@ public class GlamourerService : BrioIPC
                 var gameObj = _gameObjects.CreateObjectReference(character);
                 if(gameObj is ICharacter c)
                 {
-                    return _glamourerGetAllCustomization!.Invoke(c.ObjectIndex).Item2 ?? string.Empty;
+                    var (ec, state) = _glamourerGetAllCustomization!.Invoke(c.ObjectIndex);
+
+                    // Fork: states locked by a sync service can only be read with its key.
+                    if(ec == GlamourerApiEc.InvalidKey)
+                    {
+                        foreach(var key in SyncLockKeys)
+                        {
+                            (ec, state) = _glamourerGetAllCustomization!.Invoke(c.ObjectIndex, key);
+                            if(ec == GlamourerApiEc.Success) break;
+                        }
+                    }
+
+                    return state ?? string.Empty;
                 }
                 return string.Empty;
             }).ConfigureAwait(false);

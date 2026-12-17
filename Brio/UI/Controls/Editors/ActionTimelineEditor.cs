@@ -2,6 +2,7 @@
 using Brio.Config;
 using Brio.Entities;
 using Brio.Files;
+using Brio.Game.Actor;
 using Brio.Game.Actor.Extensions;
 using Brio.Game.Cutscene;
 using Brio.Game.GPose;
@@ -16,6 +17,7 @@ using Dalamud.Interface.Utility.Raii;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using System;
 using System.IO;
+using System.Linq;
 using System.Numerics;
 using static Brio.Game.Actor.ActionTimelineService;
 
@@ -90,6 +92,14 @@ public class ActionTimelineEditor(CutsceneManager cutsceneManager, GPoseService 
         DrawBaseOverride();
         DrawBlend();
         DrawOverallSpeed(drawAdvanced);
+
+        ImBrio.VerticalPadding(2);
+        if(ImGui.CollapsingHeader("Mod Animations"))
+        {
+            ImBrio.VerticalPadding(2);
+            DrawModAnimations();
+            ImBrio.VerticalPadding(2);
+        }
 
         if(!drawAdvanced)
         {
@@ -687,6 +697,89 @@ public class ActionTimelineEditor(CutsceneManager cutsceneManager, GPoseService 
                 }
             }
         }
+    }
+
+    //
+    // Fork: animations from the local player's Penumbra mods, playable on any actor.
+    //
+
+    private static string _modAnimationSearch = string.Empty;
+    private static string _modAnimationMessage = string.Empty;
+
+    private void DrawModAnimations()
+    {
+        if(!Brio.TryGetService<ModAnimationService>(out var service))
+        {
+            ImGui.TextDisabled("Mod animations are not available.");
+            return;
+        }
+
+        if(service.Entries.Count == 0 && !service.IsScanning && service.Status == "Not scanned yet.")
+            _ = service.ScanAsync();
+
+        using(ImRaii.Disabled(service.IsScanning))
+        {
+            if(ImBrio.FontIconButton("mod_anim_rescan", FontAwesomeIcon.Sync, "Rescan your enabled Penumbra mods"))
+                _ = service.ScanAsync();
+        }
+
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X);
+        ImGui.InputTextWithHint("###mod_anim_search", "Search emote or mod", ref _modAnimationSearch, 256);
+
+        ImGui.TextDisabled(service.Status);
+        if(!string.IsNullOrEmpty(_modAnimationMessage))
+            ImGui.TextWrapped(_modAnimationMessage);
+
+        var entries = service.Entries;
+        if(!string.IsNullOrWhiteSpace(_modAnimationSearch))
+        {
+            entries = [.. entries.Where(e =>
+                e.DisplayName.Contains(_modAnimationSearch, StringComparison.OrdinalIgnoreCase)
+                || e.ModName.Contains(_modAnimationSearch, StringComparison.OrdinalIgnoreCase))];
+        }
+
+        using var child = ImRaii.Child("###mod_anim_list", new Vector2(-1, 200 * ImGuiHelpers.GlobalScale), true);
+        if(!child.Success)
+            return;
+
+        string? lastMod = null;
+        for(int i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+
+            if(!string.Equals(lastMod, entry.ModDirectory, StringComparison.Ordinal))
+            {
+                lastMod = entry.ModDirectory;
+                ImGui.TextColored(new Vector4(0.6f, 0.8f, 1f, 1f), entry.ModName);
+            }
+
+            if(ImGui.Selectable($"   {entry.DisplayName}###mod_anim_{i}"))
+                PlayModAnimation(service, entry);
+
+            if(ImGui.IsItemHovered())
+                ImGui.SetTooltip($"Click to play on this actor.\nTimeline {string.Join(", ", entry.TimelineIds)}");
+        }
+    }
+
+    private void PlayModAnimation(ModAnimationService service, ModAnimationService.ModAnimationEntry entry)
+    {
+        var capability = _capability;
+
+        if(!service.PrepareForActor(capability.GameObject, entry, out var message))
+        {
+            _modAnimationMessage = message;
+            return;
+        }
+
+        _modAnimationMessage = string.Empty;
+
+        // Give Penumbra a few frames to pick up the injected files before the animation loads.
+        _ = Brio.Framework.RunOnTick(() =>
+        {
+            capability.SlotedBaseAnimation = entry.TimelineIds[0];
+            ApplyBaseOverride(capability, true);
+        }, delayTicks: 3);
     }
 
     //
